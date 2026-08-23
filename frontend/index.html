@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NetGuard-AI</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0b0e12; --panel: #12161d; --panel2: #171c25; --border: #232a35;
+    --text: #e7ebf0; --muted: #8a94a3; --accent: #3b82f6;
+    --normal: #34d399; --dos: #f87171; --probe: #fbbf24; --r2l: #f472b6; --u2r: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:18px; font-weight:600; margin:0; }
+  header .status { font-size:13px; color:var(--muted); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; }
+  .dot.live { background:var(--normal); box-shadow:0 0 6px var(--normal); }
+  main { display:grid; grid-template-columns: 1.3fr 1fr; gap:16px; padding:16px 24px; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; }
+  .panel h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 12px; }
+  .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:16px; }
+  .metric { background:var(--panel2); border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .metric .label { font-size:11px; color:var(--muted); }
+  .metric .value { font-size:20px; font-weight:600; margin-top:2px; }
+  .controls { display:flex; gap:8px; align-items:center; margin-bottom:12px; }
+  button { background:var(--accent); color:#fff; border:none; padding:8px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  button.stop { background:#ef4444; }
+  button:disabled { opacity:.5; cursor:default; }
+  select { background:var(--panel2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--muted); font-weight:500; padding:6px 8px; border-bottom:1px solid var(--border); }
+  td { padding:6px 8px; border-bottom:1px solid var(--border); }
+  tr.row { cursor:pointer; }
+  tr.row:hover { background:var(--panel2); }
+  .feed { max-height:420px; overflow-y:auto; }
+  .badge { padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; }
+  .badge.normal { background:rgba(52,211,153,.15); color:var(--normal); }
+  .badge.dos { background:rgba(248,113,113,.15); color:var(--dos); }
+  .badge.probe { background:rgba(251,191,36,.15); color:var(--probe); }
+  .badge.r2l { background:rgba(244,114,182,.15); color:var(--r2l); }
+  .badge.u2r { background:rgba(167,139,250,.15); color:var(--u2r); }
+  .badge.wrong { outline:1px solid #ef4444; }
+  .shap-row { display:flex; align-items:center; gap:8px; margin-bottom:8px; font-size:12px; }
+  .shap-label { width:150px; color:var(--muted); flex-shrink:0; }
+  .shap-bar-track { flex:1; background:var(--panel2); border-radius:4px; height:8px; position:relative; overflow:hidden; }
+  .shap-bar { position:absolute; top:0; bottom:0; }
+  .shap-bar.toward { background:var(--dos); }
+  .shap-bar.away { background:var(--accent); }
+  .empty { color:var(--muted); font-size:13px; text-align:center; padding:40px 0; }
+  canvas { max-height:180px; }
+  .legend { display:flex; gap:14px; margin-top:10px; font-size:11px; color:var(--muted); flex-wrap:wrap; }
+  .legend span { display:inline-flex; align-items:center; gap:4px; }
+  .legend .sw { width:8px; height:8px; border-radius:2px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>NetGuard-AI — real-time intrusion detection</h1>
+  <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">disconnected</span></div>
+</header>
+
+<main>
+  <div class="panel">
+    <h2>Model performance (held-out test set)</h2>
+    <div class="metrics" id="metricsGrid"></div>
+
+    <h2>Live traffic feed</h2>
+    <div class="controls">
+      <button id="startBtn">Start stream</button>
+      <button id="stopBtn" class="stop" disabled>Stop</button>
+      <select id="speedSelect">
+        <option value="1000">1 event / sec</option>
+        <option value="700" selected>1.4 events / sec</option>
+        <option value="400">2.5 events / sec</option>
+        <option value="200">5 events / sec</option>
+      </select>
+    </div>
+    <div class="feed">
+      <table>
+        <thead><tr><th>#</th><th>Predicted</th><th>True label</th><th>Confidence</th></tr></thead>
+        <tbody id="feedBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Traffic composition (last 60 events)</h2>
+    <canvas id="compChart"></canvas>
+    <div class="legend" id="chartLegend"></div>
+
+    <h2 style="margin-top:20px">SHAP explanation</h2>
+    <div id="shapPanel"><div class="empty">Click a row in the live feed to see why it was classified that way.</div></div>
+  </div>
+</main>
+
+<script>
+const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/stream';
+const API_BASE = '';
+const CLASS_COLORS = { normal:'#34d399', dos:'#f87171', probe:'#fbbf24', r2l:'#f472b6', u2r:'#a78bfa' };
+
+let ws = null;
+let events = [];
+const rollingCounts = {};
+
+async function loadMetadata() {
+  const res = await fetch(API_BASE + '/api/metadata');
+  const meta = await res.json();
+  const grid = document.getElementById('metricsGrid');
+  const m = meta.metrics;
+  const cards = [
+    ['Macro F1 (XGBoost)', m.xgboost_macro_f1],
+    ['Macro F1 (Random Forest)', m.random_forest_macro_f1],
+    ['Macro F1 (baseline)', m.baseline_logreg_macro_f1],
+    ['Test rows', meta.tested_rows.toLocaleString()],
+  ];
+  grid.innerHTML = cards.map(([label, value]) =>
+    `<div class="metric"><div class="label">${label}</div><div class="value">${value}</div></div>`
+  ).join('');
+
+  meta.class_names.forEach(c => rollingCounts[c] = []);
+  initChart(meta.class_names);
+  document.getElementById('chartLegend').innerHTML = meta.class_names.map(c =>
+    `<span><span class="sw" style="background:${CLASS_COLORS[c]}"></span>${c}</span>`
+  ).join('');
+}
+
+let chart;
+function initChart(classNames) {
+  const ctx = document.getElementById('compChart');
+  chart = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: [],
+      datasets: classNames.map(c => ({
+        label: c, data: [], backgroundColor: CLASS_COLORS[c], stack: 's'
+      }))
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display:false } },
+      scales: {
+        x: { display:false, stacked:true },
+        y: { stacked:true, ticks:{ color:'#8a94a3' }, grid:{ color:'#232a35' } }
+      }
+    }
+  });
+}
+
+function pushToChart(predictedClass) {
+  const label = events.length;
+  chart.data.labels.push(label);
+  chart.data.datasets.forEach(ds => {
+    ds.data.push(ds.label === predictedClass ? 1 : 0);
+  });
+  if (chart.data.labels.length > 60) {
+    chart.data.labels.shift();
+    chart.data.datasets.forEach(ds => ds.data.shift());
+  }
+  chart.update('none');
+}
+
+function renderShap(evt) {
+  const panel = document.getElementById('shapPanel');
+  if (!evt) { panel.innerHTML = '<div class="empty">Click a row in the live feed to see why it was classified that way.</div>'; return; }
+  const maxAbs = Math.max(...evt.explanation.map(e => Math.abs(e.impact)), 0.001);
+  panel.innerHTML = `
+    <div style="font-size:13px;margin-bottom:10px;color:var(--muted)">
+      Row ${evt.row_index} classified as <b style="color:${CLASS_COLORS[evt.predicted_class]}">${evt.predicted_class}</b>
+      (confidence ${(evt.confidence*100).toFixed(1)}%)
+    </div>
+  ` + evt.explanation.map(e => {
+    const pct = Math.min(100, Math.abs(e.impact) / maxAbs * 100);
+    const cls = e.direction === 'toward' ? 'toward' : 'away';
+    const left = e.direction === 'toward' ? 50 : 50 - pct/2;
+    const width = pct/2;
+    return `<div class="shap-row">
+      <div class="shap-label">${e.feature}</div>
+      <div class="shap-bar-track">
+        <div class="shap-bar ${cls}" style="left:${e.direction==='toward'?50:50-pct/2}%;width:${pct/2}%"></div>
+      </div>
+    </div>`;
+  }).join('') + `<div style="font-size:11px;color:var(--muted);margin-top:6px">Red bars (right) push toward this class · blue bars (left) push away</div>`;
+}
+
+function addFeedRow(evt) {
+  events.unshift(evt);
+  if (events.length > 200) events.pop();
+  const tbody = document.getElementById('feedBody');
+  const tr = document.createElement('tr');
+  tr.className = 'row';
+  tr.onclick = () => renderShap(evt);
+  const wrongCls = evt.correct ? '' : 'wrong';
+  tr.innerHTML = `
+    <td>${evt.row_index}</td>
+    <td><span class="badge ${evt.predicted_class} ${wrongCls}">${evt.predicted_class}</span></td>
+    <td>${evt.true_class}</td>
+    <td>${(evt.confidence*100).toFixed(1)}%</td>
+  `;
+  tbody.prepend(tr);
+  while (tbody.children.length > 200) tbody.removeChild(tbody.lastChild);
+  pushToChart(evt.predicted_class);
+}
+
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    document.getElementById('statusDot').classList.add('live');
+    document.getElementById('statusText').textContent = 'connected';
+  };
+  ws.onclose = () => {
+    document.getElementById('statusDot').classList.remove('live');
+    document.getElementById('statusText').textContent = 'disconnected';
+    document.getElementById('startBtn').disabled = false;
+    document.getElementById('stopBtn').disabled = true;
+  };
+  ws.onmessage = (msg) => {
+    const payload = JSON.parse(msg.data);
+    if (payload.type === 'event') addFeedRow(payload.data);
+  };
+}
+
+document.getElementById('startBtn').onclick = () => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) connect();
+  const trySend = () => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action:'speed', ms: Number(document.getElementById('speedSelect').value) }));
+      ws.send(JSON.stringify({ action:'start' }));
+    } else {
+      setTimeout(trySend, 100);
+    }
+  };
+  trySend();
+  document.getElementById('startBtn').disabled = true;
+  document.getElementById('stopBtn').disabled = false;
+};
+
+document.getElementById('stopBtn').onclick = () => {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ action:'stop' }));
+  document.getElementById('startBtn').disabled = false;
+  document.getElementById('stopBtn').disabled = true;
+};
+
+document.getElementById('speedSelect').onchange = (e) => {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ action:'speed', ms:Number(e.target.value) }));
+};
+
+loadMetadata();
+connect();
+</script>
+</body>
+</html>
